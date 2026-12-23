@@ -258,8 +258,15 @@ local function restoreSlot(slot, a)
     end
     if not pickup then return false, "unsupported action or missing pickup API" end
     pickup(id)
-    if not GetCursorInfo() then return false, "empty cursor" end
+    -- Collection cursor payloads need not be represented by GetCursorInfo.
+    -- PlaceAction is a no-op when there is no action to place.
+    local beforeKind, beforeID = GetActionInfo(slot)
     PlaceAction(slot)
+    local afterKind, afterID = GetActionInfo(slot)
+    if afterKind == beforeKind and afterID == beforeID and
+        not (afterKind == a.kind and afterID == a.id) then
+        return false, "no placement"
+    end
     return true
 end
 local function preview(selection, apply)
