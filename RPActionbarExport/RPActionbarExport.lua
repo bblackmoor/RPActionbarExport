@@ -215,6 +215,9 @@ local function resolveMacro(a)
 end
 local function pickupMountAction(actionID, mountID, spellID)
     if actionID == 268435455 then C_MountJournal.Pickup(0); return end
+    -- Try the stable journal ID first, independent of journal filters.
+    pcall(C_MountJournal.Pickup, mountID)
+    if GetCursorInfo() then return end
     for i = 1, C_MountJournal.GetNumDisplayedMounts() do
         if C_MountJournal.GetDisplayedMountID(i) == mountID then
             C_MountJournal.Pickup(i)
@@ -239,15 +242,21 @@ local function collectionPickup(a)
         local id = petIdentity(a.id, a.petSpeciesID)
         if not id then return nil, nil, "pet not collected or unresolved" end
         return C_PetJournal.PickupPet, id
-    elseif a.kind == "item" and (a.toy or (PlayerHasToy and PlayerHasToy(a.id))) then
-        if not PlayerHasToy or not PlayerHasToy(a.id) then return nil, nil, "toy not collected" end
+    elseif a.kind == "item" or a.kind == "toy" then
         return function(id)
             if C_ToyBox and C_ToyBox.PickupToyBoxItem then
                 local ok = pcall(C_ToyBox.PickupToyBoxItem, id)
                 if ok and GetCursorInfo() then return end
             end
-            local fallback = C_Item and C_Item.PickupItem or PickupItem
-            if fallback then fallback(id) end
+            if PickupItem then
+                pcall(PickupItem, "item:" .. tostring(id))
+                if GetCursorInfo() then return end
+            end
+            if C_Item and C_Item.PickupItem then
+                pcall(C_Item.PickupItem, id)
+                if GetCursorInfo() then return end
+                pcall(C_Item.PickupItem, "item:" .. tostring(id))
+            end
         end, a.id
     end
 end
