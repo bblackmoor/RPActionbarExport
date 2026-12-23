@@ -228,7 +228,7 @@ def verify_archive(path, version, source_toc):
             check_file(PurePosixPath(ADDON) / entry)
 
         legal = set()
-    assets = set()
+        assets = set()
         for source in (ROOT / ADDON / "Media").rglob("*"):
             if source.is_file():
                 name = source.relative_to(ROOT).as_posix()
