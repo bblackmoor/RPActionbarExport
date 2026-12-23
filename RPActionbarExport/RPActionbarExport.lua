@@ -159,17 +159,30 @@ local function matches(a, b)
 end
 local function resolveMacro(a)
     if type(a.name) ~= "string" or type(a.body) ~= "string" then return nil, "macro identity unavailable" end
-    local global, personal = GetNumMacros()
-    local found, conflict
+    local ok, global, personal = pcall(GetNumMacros)
+    if not ok then return nil, "macro count unavailable" end
+    global, personal = safe(global), safe(personal)
+    local function validCount(n)
+        return type(n) == "number" and n >= 0 and n % 1 == 0
+    end
+    if not validCount(global) or not validCount(personal) or not validCount(MAX_ACCOUNT_MACROS) or global > MAX_ACCOUNT_MACROS then
+        return nil, "macro count unavailable"
+    end
+    local found, conflict, unavailable
     local function inspect(index)
-        local name, _, body = GetMacroInfo(index)
-        if safe(name) == a.name then
-            if safe(body) == a.body then found = found or index
+        local success, name, _, body = pcall(GetMacroInfo, index)
+        if not success then unavailable = true; return end
+        name, body = safe(name), safe(body)
+        if type(name) ~= "string" then unavailable = true; return end
+        if name == a.name then
+            if type(body) ~= "string" then unavailable = true
+            elseif body == a.body then found = found or index
             else conflict = true end
         end
     end
     for i = 1, global do inspect(i) end
     for i = 1, personal do inspect(MAX_ACCOUNT_MACROS + i) end
+    if unavailable then return nil, "macro lookup unavailable" end
     if found then return found end
     return nil, conflict and "conflicting macro name" or "matching macro not found"
 end
@@ -209,7 +222,9 @@ local function restoreSlot(slot, a, before)
     if matches(readSlot(slot), before) then ClearCursor(); return false, "placement rolled back" end
     return false, "ROLLBACK UNVERIFIED; import stopped", true
 end
+local reviewedSnapshot
 local function preview(selection, apply)
+    if not apply then reviewedSnapshot = nil end
     if InCombatLockdown() then say("Preview outside combat."); return end
     local guid = UnitGUID("player")
     local spec = GetSpecialization()
@@ -217,13 +232,25 @@ local function preview(selection, apply)
     local loadout = C_ClassTalents and C_ClassTalents.GetActiveConfigID and C_ClassTalents.GetActiveConfigID() or 0
     if not guid or safe(specID) == nil or safe(loadout) == nil then say("Identity unavailable."); return end
     local history = RPAXDB.snapshots[guid .. ":" .. tostring(specID) .. ":" .. tostring(loadout)]
+    local selectedKey
     if selection then
         local key = snapshotKeys()[selection]
         if not key then say("Invalid snapshot number; use /rpax list."); return end
+        selectedKey = key
         history = RPAXDB.snapshots[key]
     end
     local saved = history and history[#history]
     if not saved or not saved.slots then say("No matching snapshot."); return end
+    if apply then
+        local reviewed = reviewedSnapshot
+        reviewedSnapshot = nil
+        if not reviewed or reviewed.number ~= selection or reviewed.key ~= selectedKey
+            or reviewed.snapshot ~= saved or reviewed.guid ~= guid
+            or reviewed.spec ~= specID or reviewed.loadout ~= loadout then
+            say("Snapshot or destination changed; preview the numbered snapshot again before importing.")
+            return
+        end
+    end
     local scanOK, current = pcall(scan)
     local protected = {}
     local uncertain = not scanOK or not saved.diagnostics or not saved.diagnostics.effectiveBindings
@@ -304,6 +331,10 @@ local function preview(selection, apply)
     if apply then
         say("Import: " .. counts.applied .. " applied, " .. counts.rejected .. " rejected, " .. counts.blocked .. " blocked, " .. counts.unknown .. " unavailable.")
         return
+    end
+    if selection then
+        reviewedSnapshot = {number=selection, key=selectedKey, snapshot=saved,
+            guid=guid, spec=specID, loadout=loadout}
     end
     say("Preview: " .. counts.same .. " unchanged, " .. counts.different .. " different, " .. counts.unknown .. " unavailable. No changes applied.")
     say("Planning: " .. counts.candidate .. " provisional candidates, " .. counts.blocked .. " blocked. No changes applied.")
