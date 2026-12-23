@@ -186,6 +186,15 @@ local function resolveMacro(a)
     if found then return found end
     return nil, conflict and "conflicting macro name" or "matching macro not found"
 end
+local function cursorIdentity()
+    local ok, kind, id, bookType, spellID = pcall(GetCursorInfo)
+    if not ok then return nil, nil, false end
+    if issecretvalue and (issecretvalue(kind) or issecretvalue(id) or issecretvalue(spellID)) then
+        return nil, nil, false
+    end
+    if kind == "spell" then id = spellID end
+    return kind, id, true
+end
 local function restoreSlot(slot, a, before)
     if InCombatLockdown() or GetCursorInfo() then return false, "combat or busy cursor" end
     if not matches(readSlot(slot), before) then return false, "destination changed" end
@@ -200,7 +209,7 @@ local function restoreSlot(slot, a, before)
     elseif a.kind == "macro" then pickup = PickupMacro end
     if not pickup then return false, "pickup API unavailable" end
     local ok = pcall(pickup, a.id)
-    local cursorKind, cursorID = GetCursorInfo()
+    local cursorKind, cursorID = cursorIdentity()
     if not ok or cursorKind ~= a.kind or cursorID ~= a.id then
         ClearCursor()
         return false, "action unavailable or cursor identity mismatch"
@@ -213,10 +222,10 @@ local function restoreSlot(slot, a, before)
     local after = readSlot(slot)
     if matches(after, a) then ClearCursor(); return true end
     if matches(after, before) then ClearCursor(); return false, "placement rejected" end
-    local oldKind, oldID = GetCursorInfo()
-    if before.kind ~= "empty" and oldKind == before.kind and oldID == before.id then
+    local oldKind, oldID, cursorReadable = cursorIdentity()
+    if cursorReadable and before.kind ~= "empty" and oldKind == before.kind and oldID == before.id then
         pcall(PlaceAction, slot)
-    elseif before.kind == "empty" and after and after.kind ~= "empty" and not oldKind then
+    elseif cursorReadable and before.kind == "empty" and after and after.kind ~= "empty" and not oldKind then
         pcall(PickupAction, slot)
     end
     if matches(readSlot(slot), before) then ClearCursor(); return false, "placement rolled back" end
