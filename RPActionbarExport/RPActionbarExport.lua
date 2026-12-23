@@ -155,16 +155,35 @@ local function preview()
     local protected = {}
     local uncertain = not scanOK or not saved.diagnostics or not saved.diagnostics.effectiveBindings
     local function protect(d)
-        if not d or not d.effectiveBindings then return end
+        if not d or not d.effectiveBindings or not d.frames then uncertain = true; return end
+        local byName = {}
+        for _, f in ipairs(d.frames) do
+            local name = f.name and f.name.value
+            local slot = f.attributes and f.attributes.action and f.attributes.action.value
+            local raw = f.action and f.action.value
+            if name then
+                byName[name] = byName[name] or {}
+                if type(slot) == "number" then byName[name][slot] = true end
+                if type(raw) == "number" then byName[name][raw] = true end
+            end
+            if f.state == "EXTERNAL" or f.state == "INACCESSIBLE" or (slot and raw and slot ~= raw) then
+                if type(slot) == "number" then protected[slot] = true end
+                if type(raw) == "number" then protected[raw] = true end
+            end
+        end
         for _, b in ipairs(d.effectiveBindings) do
             local ordinary = b.ordinary and b.ordinary.value
             local effective = b.effective and b.effective.value
-            if ordinary ~= effective then
-                local slot = ordinary and tonumber(ordinary:match("^ACTIONBUTTON(%d+)$"))
-                if slot then protected[slot] = true end
-                if not slot then uncertain = true end
+            if ordinary ~= effective or b.targetStatus == "UNKNOWN" or b.targetStatus == "AMBIGUOUS" then
+                for _, command in ipairs({ordinary or "", effective or ""}) do
+                    local slot = tonumber(command:match("^ACTIONBUTTON(%d+)$"))
+                    if slot then protected[slot] = true end
+                    local name = command:match("^CLICK (.-):[^:]+$")
+                    if name and byName[name] then
+                        for n in pairs(byName[name]) do protected[n] = true end
+                    end
+                end
             end
-            if b.targetStatus == "UNKNOWN" or b.targetStatus == "AMBIGUOUS" then uncertain = true end
         end
     end
     protect(saved.diagnostics)
@@ -185,7 +204,7 @@ local function preview()
             else
                 counts.different = counts.different + 1
                 local reason
-                if protected[slot] then reason = "binding override"
+                if protected[slot] then reason = "binding or frame conflict"
                 elseif kind then reason = "occupied destination"
                 elseif a.kind == "empty" then reason = "empty source"
                 elseif uncertain then reason = "incomplete binding coverage"

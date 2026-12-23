@@ -1,6 +1,6 @@
 ## Interface: 120100, 120105, 120107
 ## Title: RP Actionbar Export
 ## Notes: Capture action bar assignments.
-## Version: 0.1.16
+## Version: 0.1.17
 ## SavedVariables: RPAXDB
 RPActionbarExport.lua
