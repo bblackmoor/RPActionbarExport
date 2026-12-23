@@ -6,6 +6,71 @@ local function safe(v)
     local t = type(v)
     if t == "string" or t == "number" or t == "boolean" then return v end
 end
+local function observe(fn, ...)
+    local ok, value = pcall(fn, ...)
+    if not ok then return { status = "INACCESSIBLE" } end
+    if issecretvalue and issecretvalue(value) then return { status = "INACCESSIBLE" } end
+    if value == nil then return { status = "ABSENT" } end
+    local v = safe(value)
+    if v == nil then return { status = "UNKNOWN", valueType = type(value) } end
+    return { status = "READ", value = v }
+end
+local function scan()
+    local result = { frames = {}, bindings = {}, sharedSlots = {}, duplicateNames = {}, coverage = "EnumerateFrames Button; readable action evidence or CLICK binding" }
+    local clickNames, names, slots = {}, {}, {}
+    for i = 1, GetNumBindings() do
+        local command, category, key1, key2 = GetBinding(i)
+        if safe(command) then
+            local keys = { GetBindingKey(command) }
+            local record = { command = command, category = safe(category), keys = {} }
+            for _, key in ipairs(keys) do
+                if safe(key) then table.insert(record.keys, key) end
+            end
+            table.insert(result.bindings, record)
+            local name = command:match("^CLICK (.-):[^:]+$")
+            if name then clickNames[name] = true end
+        end
+    end
+    local f = EnumerateFrames()
+    while f do
+        if f:IsObjectType("Button") then
+            local name = observe(function() return f:GetName() end)
+            local parent = observe(function() local p = f:GetParent(); return p and p:GetName() end)
+            local action = observe(function() return f.action end)
+            local attrs = {}
+            for _, attr in ipairs({"type","type1","type2","action","action1","action2","macro","macrotext","spell","item","unit","clickbutton","clickbutton1","clickbutton2","shift-type1","ctrl-type1","alt-type1"}) do
+                attrs[attr] = observe(function()
+                    local v = f:GetAttribute(attr)
+                    if issecretvalue and issecretvalue(v) then return v end
+                    if type(v) == "table" and v.GetName then return v:GetName() end
+                    return v
+                end)
+            end
+            local candidate = action.status == "READ" or attrs.action.status == "READ" or attrs.type.value == "action" or attrs.type.value == "click" or attrs.macrotext.status == "READ" or (name.value and clickNames[name.value])
+            if candidate then
+                local row = { index = #result.frames + 1, name = name, parent = parent, action = action, attributes = attrs, ownership = "UNKNOWN", state = "UNKNOWN" }
+                local slot = attrs.action.value or action.value
+                if type(slot) == "number" then
+                    row.nativeSlot = observe(GetActionInfo, slot)
+                    slots[slot] = slots[slot] or {}
+                    table.insert(slots[slot], row.index)
+                end
+                if attrs.type.value == "click" or attrs.type1.value == "click" or attrs.macrotext.status == "READ" then row.state = "EXTERNAL"
+                elseif row.nativeSlot and row.nativeSlot.status == "READ" then row.state = "ASSIGNED"
+                elseif row.nativeSlot and row.nativeSlot.status == "INACCESSIBLE" then row.state = "INACCESSIBLE" end
+                if name.value then
+                    names[name.value] = names[name.value] or {}
+                    table.insert(names[name.value], row.index)
+                end
+                table.insert(result.frames, row)
+            end
+        end
+        f = EnumerateFrames(f)
+    end
+    for slot, ids in pairs(slots) do if #ids > 1 then result.sharedSlots[slot] = ids end end
+    for name, ids in pairs(names) do if #ids > 1 then result.duplicateNames[name] = ids end end
+    return result
+end
 local function export()
     if InCombatLockdown() then say("Export outside combat."); return end
     local guid = UnitGUID("player")
@@ -34,6 +99,8 @@ local function export()
     end
     if occupied == 0 then say("No occupied slots found; snapshot not saved."); return end
     snapshot.occupied = occupied
+    snapshot.diagnostics = scan()
+    snapshot.schema = 2
     local key = guid .. ":" .. tostring(snapshot.specialization) .. ":" .. tostring(snapshot.loadout)
     RPAXDB.snapshots[key] = RPAXDB.snapshots[key] or {}
     table.insert(RPAXDB.snapshots[key], snapshot)
@@ -47,14 +114,14 @@ frame:SetScript("OnEvent", function(self, event, name)
     SLASH_RPAX1 = "/rpax"
     SlashCmdList.RPAX = function(msg)
         msg = msg:lower():match("^%s*(.-)%s*$")
-        if msg == "export" then export()
+        if msg == "export" or msg == "scan" then export()
         elseif msg == "list" then
             for _, history in pairs(RPAXDB.snapshots) do
                 local s = history[#history]
                 if s then say(s.character .. " - " .. s.realm .. " / spec " .. tostring(s.specialization) .. " / loadout " .. tostring(s.loadout) .. ": " .. #history .. " snapshots") end
             end
         elseif msg == "import" then say("Restoration is not implemented in this export-only build.")
-        else say("/rpax export | /rpax list | /rpax import") end
+        else say("/rpax export | /rpax scan | /rpax list | /rpax import") end
     end
     self:UnregisterEvent("ADDON_LOADED")
 end)
