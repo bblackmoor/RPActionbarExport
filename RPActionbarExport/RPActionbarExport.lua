@@ -127,6 +127,39 @@ local function petIdentity(id, species)
         end
     end
 end
+local function discoverActionSlots()
+    local slots = {}
+    local seen = {}
+    local function add(slot)
+        if type(slot) == "number" and slot > 0 and slot % 1 == 0 and not seen[slot] then
+            seen[slot] = true
+            slots[#slots + 1] = slot
+        end
+    end
+    local bars = {"ActionButton", "MultiBarBottomLeftButton", "MultiBarBottomRightButton",
+        "MultiBarRightButton", "MultiBarLeftButton", "MultiBar5Button", "MultiBar6Button",
+        "MultiBar7Button", "MultiBar8Button", "MultiBar9Button"}
+    for _, prefix in ipairs(bars) do
+        for button = 1, 12 do
+            local f = _G[prefix .. button]
+            if f then
+                add(safe(f.action))
+                add(safe(f:GetAttribute("action")))
+            end
+        end
+    end
+    local f = EnumerateFrames()
+    while f do
+        if f:IsObjectType("Button") then
+            local ok, action, attr = pcall(function() return safe(f.action), safe(f:GetAttribute("action")) end)
+            if ok then add(action); add(attr) end
+        end
+        f = EnumerateFrames(f)
+    end
+    -- Preserve native paged slots even when their buttons are not visible.
+    for slot = 1, 180 do add(slot) end
+    return slots
+end
 local function export()
     if InCombatLockdown() then say("Export outside combat."); return end
     local guid = UnitGUID("player")
@@ -138,7 +171,9 @@ local function export()
         realm = GetRealmName(), guid = guid, specialization = safe(specID), loadout = safe(loadout),
         slots = {}, slotCount = 180 }
     local occupied = 0
-    for slot = 1, snapshot.slotCount do
+    snapshot.slotIDs = discoverActionSlots()
+    snapshot.slotCount = #snapshot.slotIDs
+    for _, slot in ipairs(snapshot.slotIDs) do
         local ok, kind, id, subtype = pcall(GetActionInfo, slot)
         if not ok or (issecretvalue and (issecretvalue(kind) or issecretvalue(id))) then
             say("Slot " .. slot .. " unavailable; snapshot not saved."); return
@@ -283,7 +318,12 @@ local function preview(selection, apply)
     if C_AddOns and C_AddOns.LoadAddOn then pcall(C_AddOns.LoadAddOn, "Blizzard_Collections") end
     local attempted, skipped, failed = 0, 0, 0
     ClearCursor()
-    for slot = 1, saved.slotCount do
+    local slotIDs = saved.slotIDs
+    if not slotIDs then
+        slotIDs = {}
+        for slot = 1, saved.slotCount do slotIDs[#slotIDs + 1] = slot end
+    end
+    for _, slot in ipairs(slotIDs) do
         if InCombatLockdown() then say("Combat started; import stopped."); break end
         local a = saved.slots[slot]
         if not a or a.kind == "empty" then
