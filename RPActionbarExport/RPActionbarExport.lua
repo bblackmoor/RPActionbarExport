@@ -88,6 +88,13 @@ local function scan()
     for slot, ids in pairs(slots) do if #ids > 1 then result.sharedSlots[slot] = ids end end
     for name, ids in pairs(names) do if #ids > 1 then result.duplicateNames[name] = ids end end
     for _, binding in ipairs(result.effectiveBindings) do
+        if binding.ordinary.status ~= "READ" or binding.effective.status ~= "READ" then
+            binding.overrideStatus = "UNKNOWN"
+        elseif binding.ordinary.value ~= binding.effective.value then
+            binding.overrideStatus = "OVERRIDDEN"
+        else
+            binding.overrideStatus = "NO_DIFFERENCE_OBSERVED"
+        end
         local target = binding.effective.value and binding.effective.value:match("^CLICK (.-):[^:]+$")
         if target then
             binding.targetName = target
@@ -128,11 +135,43 @@ local function export()
     local ok, diagnostics = pcall(scan)
     snapshot.diagnostics = ok and diagnostics or { status = "INACCESSIBLE" }
     if not ok then say("Diagnostic scan failed; native slots preserved.") end
-    snapshot.schema = 3
+    snapshot.schema = 4
     local key = guid .. ":" .. tostring(snapshot.specialization) .. ":" .. tostring(snapshot.loadout)
     RPAXDB.snapshots[key] = RPAXDB.snapshots[key] or {}
     table.insert(RPAXDB.snapshots[key], snapshot)
     say("Saved " .. occupied .. " occupied slots out of " .. snapshot.slotCount .. ". Reload or log out to write to disk.")
+end
+local function preview()
+    if InCombatLockdown() then say("Preview outside combat."); return end
+    local guid = UnitGUID("player")
+    local spec = GetSpecialization()
+    local specID = spec and GetSpecializationInfo(spec) or 0
+    local loadout = C_ClassTalents and C_ClassTalents.GetActiveConfigID and C_ClassTalents.GetActiveConfigID() or 0
+    if not guid or safe(specID) == nil or safe(loadout) == nil then say("Identity unavailable."); return end
+    local history = RPAXDB.snapshots[guid .. ":" .. tostring(specID) .. ":" .. tostring(loadout)]
+    local saved = history and history[#history]
+    if not saved or not saved.slots then say("No matching snapshot."); return end
+    local counts = {same=0, different=0, unknown=0}
+    for slot = 1, saved.slotCount do
+        local a = saved.slots[slot]
+        local ok, kind, id, subtype = pcall(GetActionInfo, slot)
+        if not a or not ok or (issecretvalue and (issecretvalue(kind) or issecretvalue(id) or issecretvalue(subtype))) then
+            counts.unknown = counts.unknown + 1
+        else
+            local same = a.kind == (kind or "empty") and a.id == id and a.subtype == subtype
+            if same and kind == "macro" then
+                local success, name, icon, body = pcall(GetMacroInfo, id)
+                same = success and safe(name) == a.name and safe(body) == a.body and a.body ~= nil
+            end
+            if same then counts.same = counts.same + 1
+            else
+                counts.different = counts.different + 1
+                say("Slot " .. slot .. ": " .. tostring(kind or "empty") .. " -> " .. tostring(a.kind) .. " (review only)")
+            end
+        end
+    end
+    say("Preview: " .. counts.same .. " unchanged, " .. counts.different .. " different, " .. counts.unknown .. " unavailable. No changes applied.")
+    say("External bindings are not restored. Differences are not authorization to overwrite.")
 end
 frame:RegisterEvent("ADDON_LOADED")
 frame:SetScript("OnEvent", function(self, event, name)
@@ -148,8 +187,9 @@ frame:SetScript("OnEvent", function(self, event, name)
                 local s = history[#history]
                 if s then say(s.character .. " - " .. s.realm .. " / spec " .. tostring(s.specialization) .. " / loadout " .. tostring(s.loadout) .. ": " .. #history .. " snapshots") end
             end
+        elseif msg == "preview" then preview()
         elseif msg == "import" then say("Restoration is not implemented in this export-only build.")
-        else say("/rpax export | /rpax scan | /rpax list | /rpax import") end
+        else say("/rpax export | /rpax scan | /rpax list | /rpax preview | /rpax import") end
     end
     self:UnregisterEvent("ADDON_LOADED")
 end)
