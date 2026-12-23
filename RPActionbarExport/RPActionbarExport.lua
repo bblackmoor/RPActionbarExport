@@ -262,6 +262,22 @@ local function collectionPickup(a)
 end
 local function restoreSlot(slot, a)
     if a.kind == "empty" then return false, "empty source" end
+    -- Reuse native actions already present on this character.
+    if a.kind == "item" or a.kind == "toy" or a.kind == "summonmount" or a.kind == "summonpet" then
+        for source = 1, 180 do
+            local kind, id = GetActionInfo(source)
+            if kind == a.kind and id == a.id then
+                if source == slot then return true end
+                PickupAction(source)
+                if GetCursorInfo() then
+                    PlaceAction(slot)
+                    -- PickupAction moves an existing action. Do not discard
+                    -- a displaced destination action until the move completes.
+                    return true
+                end
+            end
+        end
+    end
     local pickup, id, reason = collectionPickup(a)
     if reason then return false, reason end
     if not pickup then
