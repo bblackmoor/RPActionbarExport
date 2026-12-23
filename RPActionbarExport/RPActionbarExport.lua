@@ -252,12 +252,21 @@ local function pickupMountAction(actionID, mountID)
     if actionID == 268435455 then C_MountJournal.Pickup(0); return end
     C_MountJournal.SetDefaultFilters()
     C_MountJournal.SetSearch("")
+    if LE_MOUNT_JOURNAL_FILTER_COLLECTED then
+        C_MountJournal.SetCollectedFilterSetting(LE_MOUNT_JOURNAL_FILTER_COLLECTED, true)
+    end
+    if LE_MOUNT_JOURNAL_FILTER_UNUSABLE then
+        C_MountJournal.SetCollectedFilterSetting(LE_MOUNT_JOURNAL_FILTER_UNUSABLE, true)
+    end
+    local name, spellID = C_MountJournal.GetMountInfoByID(mountID)
     for i = 1, C_MountJournal.GetNumDisplayedMounts() do
-        if C_MountJournal.GetDisplayedMountID(i) == mountID then
+        local _, displayedSpell = C_MountJournal.GetDisplayedMountInfo(i)
+        if C_MountJournal.GetDisplayedMountID(i) == mountID or (spellID and displayedSpell == spellID) then
             C_MountJournal.Pickup(i)
             return
         end
     end
+    error("Mount not in journal display: " .. tostring(name) .. " ID " .. tostring(mountID))
 end
 local function collectionPickup(a)
     if a.kind == "summonmount" then
