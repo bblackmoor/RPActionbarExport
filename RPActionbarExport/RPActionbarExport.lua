@@ -104,6 +104,26 @@ local function scan()
     end
     return result
 end
+local function mountIdentity(id)
+    if not C_MountJournal or not C_MountJournal.GetMountInfoByID then return nil end
+    local mountID = C_MountJournal.GetMountFromSpell and C_MountJournal.GetMountFromSpell(id)
+    if not mountID or mountID == 0 then mountID = id end
+    local name, spellID, _, _, _, _, _, _, _, _, collected = C_MountJournal.GetMountInfoByID(mountID)
+    if name and collected then return mountID, spellID end
+end
+local function petIdentity(id, species)
+    if not C_PetJournal then return nil end
+    if id and C_PetJournal.GetPetInfoByPetID then
+        local found = C_PetJournal.GetPetInfoByPetID(id)
+        if found and (not species or found == species) then return id, found end
+    end
+    if species and C_PetJournal.GetOwnedPetIDs then
+        local ids = C_PetJournal.GetOwnedPetIDs()
+        for _, guid in ipairs(ids or {}) do
+            if C_PetJournal.GetPetInfoByPetID(guid) == species then return guid, species end
+        end
+    end
+end
 local function export()
     if InCombatLockdown() then say("Export outside combat."); return end
     local guid = UnitGUID("player")
@@ -123,6 +143,16 @@ local function export()
         local a = { kind = safe(kind) or "empty", id = safe(id), subtype = safe(subtype) }
         if kind then
             occupied = occupied + 1
+            if kind == "summonmount" and a.id then
+                local success, mountID, spellID = pcall(mountIdentity, a.id)
+                if success then a.mountID, a.mountSpellID = safe(mountID), safe(spellID) end
+            elseif kind == "summonpet" and a.id then
+                local success, _, species = pcall(petIdentity, a.id)
+                if success then a.petSpeciesID = safe(species) end
+            elseif kind == "item" and a.id and PlayerHasToy then
+                local success, owned = pcall(PlayerHasToy, a.id)
+                if success then a.toy = safe(owned) == true end
+            end
             if kind == "macro" and a.id then
                 local success, name, icon, body = pcall(GetMacroInfo, a.id)
                 if success then a.name, a.icon, a.body = safe(name), safe(icon), safe(body) end
@@ -197,6 +227,20 @@ local function cursorIdentity()
     if kind == "spell" then id = spellID end
     return kind, id, true
 end
+local function collectionPickup(a)
+    if a.kind == "summonmount" then
+        local id = mountIdentity(a.mountSpellID or a.id)
+        if not id then return nil, nil, "mount not collected or unresolved" end
+        return C_MountJournal.Pickup, id
+    elseif a.kind == "summonpet" then
+        local id = petIdentity(a.id, a.petSpeciesID)
+        if not id then return nil, nil, "pet not collected or unresolved" end
+        return C_PetJournal.PickupPet, id
+    elseif a.kind == "item" and (a.toy or (PlayerHasToy and PlayerHasToy(a.id))) then
+        if not PlayerHasToy or not PlayerHasToy(a.id) then return nil, nil, "toy not collected" end
+        return C_ToyBox and C_ToyBox.PickupToyBoxItem, a.id
+    end
+end
 local function restoreSlot(slot, a, before)
     if InCombatLockdown() or GetCursorInfo() then return false, "combat or busy cursor" end
     if not matches(readSlot(slot), before) then return false, "destination changed" end
@@ -205,14 +249,26 @@ local function restoreSlot(slot, a, before)
         if not index then return false, reason end
         a = {kind="macro", id=index, subtype=a.subtype}
     end
-    local pickup
-    if a.kind == "spell" then pickup = C_Spell and C_Spell.PickupSpell or PickupSpell
-    elseif a.kind == "item" then pickup = C_Item and C_Item.PickupItem or PickupItem
+    local resolved, pickup, pickupID, reason = pcall(collectionPickup, a)
+    if not resolved then return false, "collection lookup unavailable" end
+    if reason then return false, reason end
+    if pickupID and not pickup then return false, "collection pickup API unavailable" end
+    if not pickup and a.kind == "spell" then pickup = C_Spell and C_Spell.PickupSpell or PickupSpell
+    elseif not pickup and a.kind == "item" then pickup = C_Item and C_Item.PickupItem or PickupItem
     elseif a.kind == "macro" then pickup = PickupMacro end
     if not pickup then return false, "pickup API unavailable" end
-    local ok = pcall(pickup, a.id)
+    local ok = pcall(pickup, pickupID or a.id)
     local cursorKind, cursorID = cursorIdentity()
-    if not ok or cursorKind ~= a.kind or cursorID ~= a.id then
+    local cursorMatches = cursorKind == a.kind and cursorID == a.id
+    if pickupID and a.kind == "summonmount" then
+        cursorMatches = (cursorKind == "mount" or cursorKind == "summonmount") and (cursorID == pickupID or cursorID == a.id or cursorID == a.mountSpellID)
+    elseif pickupID and a.kind == "summonpet" then
+        cursorMatches = (cursorKind == "battlepet" or cursorKind == "summonpet") and cursorID == pickupID
+        a = {kind=a.kind, id=pickupID, subtype=a.subtype}
+    elseif pickupID and a.kind == "item" then
+        cursorMatches = (cursorKind == "toy" or cursorKind == "item") and cursorID == pickupID
+    end
+    if not ok or not cursorMatches then
         ClearCursor()
         return false, "action unavailable or cursor identity mismatch"
     end
@@ -319,6 +375,9 @@ local function preview(selection, apply)
                 if protected[slot] then reason = "binding or frame conflict"
                 elseif a.kind == "empty" then reason = "empty source"
                 elseif uncertain then reason = "incomplete binding coverage"
+                elseif a.kind == "summonmount" or a.kind == "summonpet" or (a.kind == "item" and a.toy) then
+                    local success, pickup, _, why = pcall(collectionPickup, a)
+                    if not success or not pickup then reason = success and (why or "collection pickup API unavailable") or "collection lookup unavailable" end
                 elseif a.kind ~= "spell" and a.kind ~= "item" and a.kind ~= "macro" then reason = "unsupported action type"
                 elseif a.kind == "macro" then
                     local index, why = resolveMacro(a)
