@@ -87,3 +87,15 @@ print("PASS destination character changed")
 preview(1,false); preview(1,true)
 assert(slots[42].id==22 and placed==42)
 print("PASS fresh preview permits updated snapshot")
+
+reset()
+local overlay = snap(23)
+overlay.slots[41] = {kind="empty"}
+overlay.slots[40] = {kind="spell",id=24,subtype="spell"}
+slots[41] = {kind="spell",id=77,subtype="spell"}
+RPAXDB.snapshots["dk:250:0"] = {overlay}
+preview(1,false)
+assert(slots[42].id==10 and slots[41].id==77 and slots[40]==nil)
+preview(1,true)
+assert(slots[42].id==23 and slots[41].id==77 and slots[40].id==24 and cursor==nil)
+print("PASS overlay overwrites occupied slots, fills empty slots and preserves empty-source destinations")

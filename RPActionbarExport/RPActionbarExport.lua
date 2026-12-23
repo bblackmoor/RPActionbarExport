@@ -335,7 +335,7 @@ local function preview(selection, apply)
                         if stop then say("Slot " .. slot .. ": " .. why); break end
                     end
                 end
-                say("Slot " .. slot .. ": " .. tostring(kind or "empty") .. " -> " .. tostring(a.kind) .. " (" .. (reason or "candidate; review only") .. ")")
+                say("Slot " .. slot .. ": " .. tostring(kind or "empty") .. " -> " .. tostring(a.kind) .. " (" .. (reason or (kind and "overwrite candidate; review only" or "restore candidate; review only")) .. ")")
             end
         end
     end
