@@ -165,7 +165,9 @@ local function resolveMacro(a)
     local function validCount(n)
         return type(n) == "number" and n >= 0 and n % 1 == 0
     end
-    if not validCount(global) or not validCount(personal) or not validCount(MAX_ACCOUNT_MACROS) or global > MAX_ACCOUNT_MACROS then
+    local accountCapacity = MAX_ACCOUNT_MACROS
+    if accountCapacity == nil then accountCapacity = 120 end
+    if not validCount(global) or not validCount(personal) or not validCount(accountCapacity) or global > accountCapacity then
         return nil, "macro count unavailable"
     end
     local found, conflict, unavailable
@@ -181,7 +183,7 @@ local function resolveMacro(a)
         end
     end
     for i = 1, global do inspect(i) end
-    for i = 1, personal do inspect(MAX_ACCOUNT_MACROS + i) end
+    for i = 1, personal do inspect(accountCapacity + i) end
     if unavailable then return nil, "macro lookup unavailable" end
     if found then return found end
     return nil, conflict and "conflicting macro name" or "matching macro not found"
