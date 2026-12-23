@@ -106,8 +106,11 @@ local function scan()
 end
 local function mountIdentity(id)
     if not C_MountJournal or not C_MountJournal.GetMountInfoByID then return nil end
-    local mountID = C_MountJournal.GetMountFromSpell and C_MountJournal.GetMountFromSpell(id)
-    if not mountID or mountID == 0 then mountID = id end
+    local mountID = id
+    if not C_MountJournal.GetMountInfoByID(mountID) then
+        mountID = C_MountJournal.GetMountFromSpell and C_MountJournal.GetMountFromSpell(id)
+    end
+    if not mountID or mountID == 0 then return nil end
     local name, spellID, _, _, _, _, _, _, _, _, collected = C_MountJournal.GetMountInfoByID(mountID)
     if name and collected then return mountID, spellID end
 end
@@ -227,18 +230,42 @@ local function cursorIdentity()
     if kind == "spell" then id = spellID end
     return kind, id, true
 end
+local function pickupMountAction(actionID, mountID, spellID)
+    if actionID == 268435455 then C_MountJournal.Pickup(0); return end
+    for i = 1, C_MountJournal.GetNumDisplayedMounts() do
+        if C_MountJournal.GetDisplayedMountID(i) == mountID then
+            C_MountJournal.Pickup(i)
+            if GetCursorInfo() then return end
+            break
+        end
+    end
+    local pickupSpell = C_Spell and C_Spell.PickupSpell or PickupSpell
+    if pickupSpell and spellID then pickupSpell(spellID) end
+end
 local function collectionPickup(a)
     if a.kind == "summonmount" then
-        local id = mountIdentity(a.mountSpellID or a.id)
+        if a.id == 268435455 then return function() C_MountJournal.Pickup(0) end, a.id end
+        local id, spellID = mountIdentity(a.mountID or a.id)
+        if not id and a.mountSpellID and C_MountJournal.GetMountFromSpell then
+            local mapped = C_MountJournal.GetMountFromSpell(a.mountSpellID)
+            if mapped then id, spellID = mountIdentity(mapped) end
+        end
         if not id then return nil, nil, "mount not collected or unresolved" end
-        return C_MountJournal.Pickup, id
+        return function() pickupMountAction(a.id, id, spellID) end, id
     elseif a.kind == "summonpet" then
         local id = petIdentity(a.id, a.petSpeciesID)
         if not id then return nil, nil, "pet not collected or unresolved" end
         return C_PetJournal.PickupPet, id
     elseif a.kind == "item" and (a.toy or (PlayerHasToy and PlayerHasToy(a.id))) then
         if not PlayerHasToy or not PlayerHasToy(a.id) then return nil, nil, "toy not collected" end
-        return C_ToyBox and C_ToyBox.PickupToyBoxItem, a.id
+        return function(id)
+            if C_ToyBox and C_ToyBox.PickupToyBoxItem then
+                local ok = pcall(C_ToyBox.PickupToyBoxItem, id)
+                if ok and GetCursorInfo() then return end
+            end
+            local fallback = C_Item and C_Item.PickupItem or PickupItem
+            if fallback then fallback(id) end
+        end, a.id
     end
 end
 local function restoreSlot(slot, a, before)
@@ -257,10 +284,10 @@ local function restoreSlot(slot, a, before)
     elseif not pickup and a.kind == "item" then pickup = C_Item and C_Item.PickupItem or PickupItem
     elseif a.kind == "macro" then pickup = PickupMacro end
     if not pickup then return false, "pickup API unavailable" end
-    local ok = pcall(pickup, pickupID or a.id)
+    local ok, err = pcall(pickup, pickupID or a.id)
     if not ok or not GetCursorInfo() then
         ClearCursor()
-        return false, "pickup failed or action unavailable"
+        return false, "pickup " .. tostring(a.kind) .. " ID " .. tostring(a.id) .. ": " .. (ok and "empty cursor" or tostring(err))
     end
     if pickupID and a.kind == "summonpet" then
         a = {kind=a.kind, id=pickupID, subtype=a.subtype}
