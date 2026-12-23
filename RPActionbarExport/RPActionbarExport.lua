@@ -258,19 +258,12 @@ local function restoreSlot(slot, a, before)
     elseif a.kind == "macro" then pickup = PickupMacro end
     if not pickup then return false, "pickup API unavailable" end
     local ok = pcall(pickup, pickupID or a.id)
-    local cursorKind, cursorID = cursorIdentity()
-    local cursorMatches = cursorKind == a.kind and cursorID == a.id
-    if pickupID and a.kind == "summonmount" then
-        cursorMatches = (cursorKind == "mount" or cursorKind == "summonmount") and (cursorID == pickupID or cursorID == a.id or cursorID == a.mountSpellID)
-    elseif pickupID and a.kind == "summonpet" then
-        cursorMatches = (cursorKind == "battlepet" or cursorKind == "summonpet") and cursorID == pickupID
-        a = {kind=a.kind, id=pickupID, subtype=a.subtype}
-    elseif pickupID and a.kind == "item" then
-        cursorMatches = (cursorKind == "toy" or cursorKind == "item") and cursorID == pickupID
-    end
-    if not ok or not cursorMatches then
+    if not ok or not GetCursorInfo() then
         ClearCursor()
-        return false, "action unavailable or cursor identity mismatch"
+        return false, "pickup failed or action unavailable"
+    end
+    if pickupID and a.kind == "summonpet" then
+        a = {kind=a.kind, id=pickupID, subtype=a.subtype}
     end
     if InCombatLockdown() or not matches(readSlot(slot), before) then
         ClearCursor()
@@ -278,6 +271,7 @@ local function restoreSlot(slot, a, before)
     end
     pcall(PlaceAction, slot)
     local after = readSlot(slot)
+    if after and after.kind ~= "empty" and not matches(after, before) then ClearCursor(); return true end
     if matches(after, a) then ClearCursor(); return true end
     if matches(after, before) then ClearCursor(); return false, "placement rejected" end
     local oldKind, oldID, cursorReadable = cursorIdentity()
@@ -372,9 +366,7 @@ local function preview(selection, apply)
             else
                 counts.different = counts.different + 1
                 local reason
-                if protected[slot] then reason = "binding or frame conflict"
-                elseif a.kind == "empty" then reason = "empty source"
-                elseif uncertain then reason = "incomplete binding coverage"
+                if a.kind == "empty" then reason = "empty source"
                 elseif a.kind == "summonmount" or a.kind == "summonpet" or (a.kind == "item" and a.toy) then
                     local success, pickup, _, why = pcall(collectionPickup, a)
                     if not success or not pickup then reason = success and (why or "collection pickup API unavailable") or "collection lookup unavailable" end
