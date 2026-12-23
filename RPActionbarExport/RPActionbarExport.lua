@@ -141,7 +141,75 @@ local function export()
     table.insert(RPAXDB.snapshots[key], snapshot)
     say("Saved " .. occupied .. " occupied slots out of " .. snapshot.slotCount .. ". Reload or log out to write to disk.")
 end
-local function preview()
+local function snapshotKeys()
+    local keys = {}
+    for key, history in pairs(RPAXDB.snapshots) do
+        if history[#history] then table.insert(keys, key) end
+    end
+    table.sort(keys)
+    return keys
+end
+local function readSlot(slot)
+    local ok, kind, id, subtype = pcall(GetActionInfo, slot)
+    if not ok or (issecretvalue and (issecretvalue(kind) or issecretvalue(id) or issecretvalue(subtype))) then return nil end
+    return {kind=kind or "empty", id=id, subtype=subtype}
+end
+local function matches(a, b)
+    return a and b and a.kind == b.kind and a.id == b.id and a.subtype == b.subtype
+end
+local function resolveMacro(a)
+    if type(a.name) ~= "string" or type(a.body) ~= "string" then return nil, "macro identity unavailable" end
+    local global, personal = GetNumMacros()
+    local found, conflict
+    local function inspect(index)
+        local name, _, body = GetMacroInfo(index)
+        if safe(name) == a.name then
+            if safe(body) == a.body then found = found or index
+            else conflict = true end
+        end
+    end
+    for i = 1, global do inspect(i) end
+    for i = 1, personal do inspect(MAX_ACCOUNT_MACROS + i) end
+    if found then return found end
+    return nil, conflict and "conflicting macro name" or "matching macro not found"
+end
+local function restoreSlot(slot, a, before)
+    if InCombatLockdown() or GetCursorInfo() then return false, "combat or busy cursor" end
+    if not matches(readSlot(slot), before) then return false, "destination changed" end
+    if a.kind == "macro" then
+        local index, reason = resolveMacro(a)
+        if not index then return false, reason end
+        a = {kind="macro", id=index, subtype=a.subtype}
+    end
+    local pickup
+    if a.kind == "spell" then pickup = C_Spell and C_Spell.PickupSpell or PickupSpell
+    elseif a.kind == "item" then pickup = C_Item and C_Item.PickupItem or PickupItem
+    elseif a.kind == "macro" then pickup = PickupMacro end
+    if not pickup then return false, "pickup API unavailable" end
+    local ok = pcall(pickup, a.id)
+    local cursorKind, cursorID = GetCursorInfo()
+    if not ok or cursorKind ~= a.kind or cursorID ~= a.id then
+        ClearCursor()
+        return false, "action unavailable or cursor identity mismatch"
+    end
+    if InCombatLockdown() or not matches(readSlot(slot), before) then
+        ClearCursor()
+        return false, "destination changed or combat started"
+    end
+    pcall(PlaceAction, slot)
+    local after = readSlot(slot)
+    if matches(after, a) then ClearCursor(); return true end
+    if matches(after, before) then ClearCursor(); return false, "placement rejected" end
+    local oldKind, oldID = GetCursorInfo()
+    if before.kind ~= "empty" and oldKind == before.kind and oldID == before.id then
+        pcall(PlaceAction, slot)
+    elseif before.kind == "empty" and after and after.kind ~= "empty" and not oldKind then
+        pcall(PickupAction, slot)
+    end
+    if matches(readSlot(slot), before) then ClearCursor(); return false, "placement rolled back" end
+    return false, "ROLLBACK UNVERIFIED; import stopped", true
+end
+local function preview(selection, apply)
     if InCombatLockdown() then say("Preview outside combat."); return end
     local guid = UnitGUID("player")
     local spec = GetSpecialization()
@@ -149,6 +217,11 @@ local function preview()
     local loadout = C_ClassTalents and C_ClassTalents.GetActiveConfigID and C_ClassTalents.GetActiveConfigID() or 0
     if not guid or safe(specID) == nil or safe(loadout) == nil then say("Identity unavailable."); return end
     local history = RPAXDB.snapshots[guid .. ":" .. tostring(specID) .. ":" .. tostring(loadout)]
+    if selection then
+        local key = snapshotKeys()[selection]
+        if not key then say("Invalid snapshot number; use /rpax list."); return end
+        history = RPAXDB.snapshots[key]
+    end
     local saved = history and history[#history]
     if not saved or not saved.slots then say("No matching snapshot."); return end
     local scanOK, current = pcall(scan)
@@ -188,7 +261,8 @@ local function preview()
     end
     protect(saved.diagnostics)
     if scanOK then protect(current) end
-    local counts = {same=0, different=0, unknown=0, blocked=0, candidate=0}
+    if apply and GetCursorInfo() then say("Clear your cursor before importing."); return end
+    local counts = {same=0, different=0, unknown=0, blocked=0, candidate=0, applied=0, rejected=0}
     for slot = 1, saved.slotCount do
         local a = saved.slots[slot]
         local ok, kind, id, subtype = pcall(GetActionInfo, slot)
@@ -205,17 +279,31 @@ local function preview()
                 counts.different = counts.different + 1
                 local reason
                 if protected[slot] then reason = "binding or frame conflict"
-                elseif kind then reason = "occupied destination"
                 elseif a.kind == "empty" then reason = "empty source"
                 elseif uncertain then reason = "incomplete binding coverage"
-                elseif a.kind ~= "spell" and a.kind ~= "item" then reason = "unsupported action type"
+                elseif a.kind ~= "spell" and a.kind ~= "item" and a.kind ~= "macro" then reason = "unsupported action type"
+                elseif a.kind == "macro" then
+                    local index, why = resolveMacro(a)
+                    if not index then reason = why end
                 elseif type(a.id) ~= "number" then reason = "unresolved action identity"
                 end
                 if reason then counts.blocked = counts.blocked + 1
-                else counts.candidate = counts.candidate + 1 end
+                else
+                    counts.candidate = counts.candidate + 1
+                    if apply then
+                        local success, why, stop = restoreSlot(slot, a, {kind=kind or "empty", id=id, subtype=subtype})
+                        if success then counts.applied = counts.applied + 1; reason = "applied"
+                        else counts.rejected = counts.rejected + 1; reason = why end
+                        if stop then say("Slot " .. slot .. ": " .. why); break end
+                    end
+                end
                 say("Slot " .. slot .. ": " .. tostring(kind or "empty") .. " -> " .. tostring(a.kind) .. " (" .. (reason or "candidate; review only") .. ")")
             end
         end
+    end
+    if apply then
+        say("Import: " .. counts.applied .. " applied, " .. counts.rejected .. " rejected, " .. counts.blocked .. " blocked, " .. counts.unknown .. " unavailable.")
+        return
     end
     say("Preview: " .. counts.same .. " unchanged, " .. counts.different .. " different, " .. counts.unknown .. " unavailable. No changes applied.")
     say("Planning: " .. counts.candidate .. " provisional candidates, " .. counts.blocked .. " blocked. No changes applied.")
@@ -230,13 +318,16 @@ frame:SetScript("OnEvent", function(self, event, name)
         msg = msg:lower():match("^%s*(.-)%s*$")
         if msg == "export" or msg == "scan" then export()
         elseif msg == "list" then
-            for _, history in pairs(RPAXDB.snapshots) do
+            for i, key in ipairs(snapshotKeys()) do
+                local history = RPAXDB.snapshots[key]
                 local s = history[#history]
-                if s then say(s.character .. " - " .. s.realm .. " / spec " .. tostring(s.specialization) .. " / loadout " .. tostring(s.loadout) .. ": " .. #history .. " snapshots") end
+                if s then say(i .. ". " .. s.character .. " - " .. s.realm .. " / spec " .. tostring(s.specialization) .. " / loadout " .. tostring(s.loadout) .. ": " .. #history .. " snapshots") end
             end
         elseif msg == "preview" then preview()
-        elseif msg == "import" then say("Restoration is not implemented in this export-only build.")
-        else say("/rpax export | /rpax scan | /rpax list | /rpax preview | /rpax import") end
+        elseif msg:match("^preview %d+$") then preview(tonumber(msg:match("%d+$")))
+        elseif msg:match("^import %d+ confirm$") then preview(tonumber(msg:match("%d+")), true)
+        elseif msg == "import" then say("Use /rpax list, /rpax preview NUMBER, then /rpax import NUMBER confirm.")
+        else say("/rpax export | /rpax scan | /rpax list | /rpax preview [number] | /rpax import") end
     end
     self:UnregisterEvent("ADDON_LOADED")
 end)
