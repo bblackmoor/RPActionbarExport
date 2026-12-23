@@ -213,51 +213,33 @@ local function resolveMacro(a)
     if found then return found end
     return nil, conflict and "conflicting macro name" or "matching macro not found"
 end
-local function pickupMountAction(actionID, mountID, spellID)
+local function pickupMountAction(actionID, mountID)
     if actionID == 268435455 then C_MountJournal.Pickup(0); return end
-    -- Try the stable journal ID first, independent of journal filters.
-    pcall(C_MountJournal.Pickup, mountID)
-    if GetCursorInfo() then return end
+    C_MountJournal.SetDefaultFilters()
+    C_MountJournal.SetSearch("")
     for i = 1, C_MountJournal.GetNumDisplayedMounts() do
         if C_MountJournal.GetDisplayedMountID(i) == mountID then
             C_MountJournal.Pickup(i)
-            if GetCursorInfo() then return end
-            break
+            return
         end
     end
-    local pickupSpell = C_Spell and C_Spell.PickupSpell or PickupSpell
-    if pickupSpell and spellID then pickupSpell(spellID) end
 end
 local function collectionPickup(a)
     if a.kind == "summonmount" then
         if a.id == 268435455 then return function() C_MountJournal.Pickup(0) end, a.id end
-        local id, spellID = mountIdentity(a.mountID or a.id)
+        local id = mountIdentity(a.mountID or a.id)
         if not id and a.mountSpellID and C_MountJournal.GetMountFromSpell then
             local mapped = C_MountJournal.GetMountFromSpell(a.mountSpellID)
-            if mapped then id, spellID = mountIdentity(mapped) end
+            if mapped then id = mountIdentity(mapped) end
         end
         if not id then return nil, nil, "mount not collected or unresolved" end
-        return function() pickupMountAction(a.id, id, spellID) end, id
+        return function() pickupMountAction(a.id, id) end, id
     elseif a.kind == "summonpet" then
         local id = petIdentity(a.id, a.petSpeciesID)
         if not id then return nil, nil, "pet not collected or unresolved" end
         return C_PetJournal.PickupPet, id
-    elseif a.kind == "item" or a.kind == "toy" then
-        return function(id)
-            if C_ToyBox and C_ToyBox.PickupToyBoxItem then
-                local ok = pcall(C_ToyBox.PickupToyBoxItem, id)
-                if ok and GetCursorInfo() then return end
-            end
-            if PickupItem then
-                pcall(PickupItem, "item:" .. tostring(id))
-                if GetCursorInfo() then return end
-            end
-            if C_Item and C_Item.PickupItem then
-                pcall(C_Item.PickupItem, id)
-                if GetCursorInfo() then return end
-                pcall(C_Item.PickupItem, "item:" .. tostring(id))
-            end
-        end, a.id
+    elseif a.kind == "toy" or (a.kind == "item" and PlayerHasToy and PlayerHasToy(a.id)) then
+        return C_ToyBox.PickupToyBoxItem, a.id
     end
 end
 local function restoreSlot(slot, a)
@@ -291,6 +273,7 @@ local function preview(selection, apply)
         say("Snapshot " .. selection .. ": " .. tostring(saved.character) .. ", " .. tostring(saved.occupied) .. " occupied slots.")
         return
     end
+    if C_AddOns and C_AddOns.LoadAddOn then pcall(C_AddOns.LoadAddOn, "Blizzard_Collections") end
     local attempted, skipped, failed = 0, 0, 0
     ClearCursor()
     for slot = 1, saved.slotCount do
