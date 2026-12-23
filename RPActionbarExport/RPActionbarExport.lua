@@ -18,13 +18,31 @@ end
 local function scan()
     local result = { frames = {}, bindings = {}, sharedSlots = {}, duplicateNames = {}, coverage = "EnumerateFrames Button; readable action evidence or CLICK binding" }
     local clickNames, names, slots = {}, {}, {}
+    result.effectiveBindings = {}
+    local seenKeys = {}
+    local function recordKey(key)
+        if not safe(key) or seenKeys[key] then return end
+        seenKeys[key] = true
+        local ordinary = observe(GetBindingAction, key, false)
+        local effective = observe(GetBindingAction, key, true)
+        table.insert(result.effectiveBindings, { key = key, ordinary = ordinary, effective = effective })
+        for _, binding in ipairs({ordinary, effective}) do
+            local target = binding.value and binding.value:match("^CLICK (.-):[^:]+$")
+            if target then clickNames[target] = true end
+        end
+    end
+    for _, key in ipairs({"1","2","3","4","5","6","7","8","9","0","-","="}) do
+        for _, prefix in ipairs({"","SHIFT-","CTRL-","ALT-","CTRL-SHIFT-","ALT-SHIFT-","ALT-CTRL-","ALT-CTRL-SHIFT-"}) do
+            recordKey(prefix .. key)
+        end
+    end
     for i = 1, GetNumBindings() do
         local command, category, key1, key2 = GetBinding(i)
         if safe(command) then
             local keys = { GetBindingKey(command) }
             local record = { command = command, category = safe(category), keys = {} }
             for _, key in ipairs(keys) do
-                if safe(key) then table.insert(record.keys, key) end
+                if safe(key) then table.insert(record.keys, key); recordKey(key) end
             end
             table.insert(result.bindings, record)
             local name = command:match("^CLICK (.-):[^:]+$")
@@ -42,7 +60,7 @@ local function scan()
                 attrs[attr] = observe(function()
                     local v = f:GetAttribute(attr)
                     if issecretvalue and issecretvalue(v) then return v end
-                    if type(v) == "table" and v.GetName then return v:GetName() end
+                    if (type(v) == "table" or type(v) == "userdata") and v.GetName then return v:GetName() end
                     return v
                 end)
             end
@@ -69,6 +87,14 @@ local function scan()
     end
     for slot, ids in pairs(slots) do if #ids > 1 then result.sharedSlots[slot] = ids end end
     for name, ids in pairs(names) do if #ids > 1 then result.duplicateNames[name] = ids end end
+    for _, binding in ipairs(result.effectiveBindings) do
+        local target = binding.effective.value and binding.effective.value:match("^CLICK (.-):[^:]+$")
+        if target then
+            binding.targetName = target
+            binding.targetFrames = names[target] or {}
+            binding.targetStatus = #binding.targetFrames == 1 and "RESOLVED" or (#binding.targetFrames > 1 and "AMBIGUOUS" or "UNKNOWN")
+        end
+    end
     return result
 end
 local function export()
@@ -99,8 +125,10 @@ local function export()
     end
     if occupied == 0 then say("No occupied slots found; snapshot not saved."); return end
     snapshot.occupied = occupied
-    snapshot.diagnostics = scan()
-    snapshot.schema = 2
+    local ok, diagnostics = pcall(scan)
+    snapshot.diagnostics = ok and diagnostics or { status = "INACCESSIBLE" }
+    if not ok then say("Diagnostic scan failed; native slots preserved.") end
+    snapshot.schema = 3
     local key = guid .. ":" .. tostring(snapshot.specialization) .. ":" .. tostring(snapshot.loadout)
     RPAXDB.snapshots[key] = RPAXDB.snapshots[key] or {}
     table.insert(RPAXDB.snapshots[key], snapshot)
