@@ -182,14 +182,6 @@ local function snapshotKeys()
     table.sort(keys)
     return keys
 end
-local function readSlot(slot)
-    local ok, kind, id, subtype = pcall(GetActionInfo, slot)
-    if not ok or (issecretvalue and (issecretvalue(kind) or issecretvalue(id) or issecretvalue(subtype))) then return nil end
-    return {kind=kind or "empty", id=id, subtype=subtype}
-end
-local function matches(a, b)
-    return a and b and a.kind == b.kind and a.id == b.id and a.subtype == b.subtype
-end
 local function resolveMacro(a)
     if type(a.name) ~= "string" or type(a.body) ~= "string" then return nil, "macro identity unavailable" end
     local ok, global, personal = pcall(GetNumMacros)
@@ -220,15 +212,6 @@ local function resolveMacro(a)
     if unavailable then return nil, "macro lookup unavailable" end
     if found then return found end
     return nil, conflict and "conflicting macro name" or "matching macro not found"
-end
-local function cursorIdentity()
-    local ok, kind, id, bookType, spellID = pcall(GetCursorInfo)
-    if not ok then return nil, nil, false end
-    if issecretvalue and (issecretvalue(kind) or issecretvalue(id) or issecretvalue(spellID)) then
-        return nil, nil, false
-    end
-    if kind == "spell" then id = spellID end
-    return kind, id, true
 end
 local function pickupMountAction(actionID, mountID, spellID)
     if actionID == 268435455 then C_MountJournal.Pickup(0); return end
@@ -268,165 +251,55 @@ local function collectionPickup(a)
         end, a.id
     end
 end
-local function restoreSlot(slot, a, before)
-    if InCombatLockdown() or GetCursorInfo() then return false, "combat or busy cursor" end
-    if not matches(readSlot(slot), before) then return false, "destination changed" end
-    if a.kind == "macro" then
-        local index, reason = resolveMacro(a)
-        if not index then return false, reason end
-        a = {kind="macro", id=index, subtype=a.subtype}
-    end
-    local resolved, pickup, pickupID, reason = pcall(collectionPickup, a)
-    if not resolved then return false, "collection lookup unavailable" end
+local function restoreSlot(slot, a)
+    if a.kind == "empty" then return false, "empty source" end
+    local pickup, id, reason = collectionPickup(a)
     if reason then return false, reason end
-    if pickupID and not pickup then return false, "collection pickup API unavailable" end
-    if not pickup and a.kind == "spell" then pickup = C_Spell and C_Spell.PickupSpell or PickupSpell
-    elseif not pickup and a.kind == "item" then pickup = C_Item and C_Item.PickupItem or PickupItem
-    elseif a.kind == "macro" then pickup = PickupMacro end
-    if not pickup then return false, "pickup API unavailable" end
-    local ok, err = pcall(pickup, pickupID or a.id)
-    if not ok or not GetCursorInfo() then
-        ClearCursor()
-        return false, "pickup " .. tostring(a.kind) .. " ID " .. tostring(a.id) .. ": " .. (ok and "empty cursor" or tostring(err))
+    if not pickup then
+        id = a.id
+        if a.kind == "spell" then pickup = C_Spell and C_Spell.PickupSpell or PickupSpell
+        elseif a.kind == "item" then pickup = C_Item and C_Item.PickupItem or PickupItem
+        elseif a.kind == "macro" then
+            id, reason = resolveMacro(a)
+            if not id then return false, reason end
+            pickup = PickupMacro
+        end
     end
-    if pickupID and a.kind == "summonpet" then
-        a = {kind=a.kind, id=pickupID, subtype=a.subtype}
-    end
-    if InCombatLockdown() or not matches(readSlot(slot), before) then
-        ClearCursor()
-        return false, "destination changed or combat started"
-    end
-    pcall(PlaceAction, slot)
-    local after = readSlot(slot)
-    if after and after.kind ~= "empty" and not matches(after, before) then ClearCursor(); return true end
-    if matches(after, a) then ClearCursor(); return true end
-    if matches(after, before) then ClearCursor(); return false, "placement rejected" end
-    local oldKind, oldID, cursorReadable = cursorIdentity()
-    if cursorReadable and before.kind ~= "empty" and oldKind == before.kind and oldID == before.id then
-        pcall(PlaceAction, slot)
-    elseif cursorReadable and before.kind == "empty" and after and after.kind ~= "empty" and not oldKind then
-        pcall(PickupAction, slot)
-    end
-    if matches(readSlot(slot), before) then ClearCursor(); return false, "placement rolled back" end
-    return false, "ROLLBACK UNVERIFIED; import stopped", true
+    if not pickup then return false, "unsupported action or missing pickup API" end
+    pickup(id)
+    if not GetCursorInfo() then return false, "empty cursor" end
+    PlaceAction(slot)
+    return true
 end
-local reviewedSnapshot
 local function preview(selection, apply)
-    if not apply then reviewedSnapshot = nil end
-    if InCombatLockdown() then say("Preview outside combat."); return end
-    local guid = UnitGUID("player")
-    local spec = GetSpecialization()
-    local specID = spec and GetSpecializationInfo(spec) or 0
-    local loadout = C_ClassTalents and C_ClassTalents.GetActiveConfigID and C_ClassTalents.GetActiveConfigID() or 0
-    if not guid or safe(specID) == nil or safe(loadout) == nil then say("Identity unavailable."); return end
-    local history = RPAXDB.snapshots[guid .. ":" .. tostring(specID) .. ":" .. tostring(loadout)]
-    local selectedKey
-    if selection then
-        local key = snapshotKeys()[selection]
-        if not key then say("Invalid snapshot number; use /rpax list."); return end
-        selectedKey = key
-        history = RPAXDB.snapshots[key]
-    end
+    if InCombatLockdown() then say("Import outside combat."); return end
+    local key = selection and snapshotKeys()[selection]
+    if not key then say("Use /rpax list to select a snapshot number."); return end
+    local history = RPAXDB.snapshots[key]
     local saved = history and history[#history]
     if not saved or not saved.slots then say("No matching snapshot."); return end
-    if apply then
-        local reviewed = reviewedSnapshot
-        reviewedSnapshot = nil
-        if not reviewed or reviewed.number ~= selection or reviewed.key ~= selectedKey
-            or reviewed.snapshot ~= saved or reviewed.guid ~= guid
-            or reviewed.spec ~= specID or reviewed.loadout ~= loadout then
-            say("Snapshot or destination changed; preview the numbered snapshot again before importing.")
-            return
-        end
-    end
-    local scanOK, current = pcall(scan)
-    local protected = {}
-    local uncertain = not scanOK or not saved.diagnostics or not saved.diagnostics.effectiveBindings
-    local function protect(d)
-        if not d or not d.effectiveBindings or not d.frames then uncertain = true; return end
-        local byName = {}
-        for _, f in ipairs(d.frames) do
-            local name = f.name and f.name.value
-            local slot = f.attributes and f.attributes.action and f.attributes.action.value
-            local raw = f.action and f.action.value
-            if name then
-                byName[name] = byName[name] or {}
-                if type(slot) == "number" then byName[name][slot] = true end
-                if type(raw) == "number" then byName[name][raw] = true end
-            end
-            if f.state == "EXTERNAL" or f.state == "INACCESSIBLE" or (slot and raw and slot ~= raw) then
-                if type(slot) == "number" then protected[slot] = true end
-                if type(raw) == "number" then protected[raw] = true end
-            end
-        end
-        for _, b in ipairs(d.effectiveBindings) do
-            local ordinary = b.ordinary and b.ordinary.value
-            local effective = b.effective and b.effective.value
-            if ordinary ~= effective or b.targetStatus == "UNKNOWN" or b.targetStatus == "AMBIGUOUS" then
-                for _, command in ipairs({ordinary or "", effective or ""}) do
-                    local slot = tonumber(command:match("^ACTIONBUTTON(%d+)$"))
-                    if slot then protected[slot] = true end
-                    local name = command:match("^CLICK (.-):[^:]+$")
-                    if name and byName[name] then
-                        for n in pairs(byName[name]) do protected[n] = true end
-                    end
-                end
-            end
-        end
-    end
-    protect(saved.diagnostics)
-    if scanOK then protect(current) end
-    if apply and GetCursorInfo() then say("Clear your cursor before importing."); return end
-    local counts = {same=0, different=0, unknown=0, blocked=0, candidate=0, applied=0, rejected=0}
-    for slot = 1, saved.slotCount do
-        local a = saved.slots[slot]
-        local ok, kind, id, subtype = pcall(GetActionInfo, slot)
-        if not a or not ok or (issecretvalue and (issecretvalue(kind) or issecretvalue(id) or issecretvalue(subtype))) then
-            counts.unknown = counts.unknown + 1
-        else
-            local same = a.kind == (kind or "empty") and a.id == id and a.subtype == subtype
-            if same and kind == "macro" then
-                local success, name, icon, body = pcall(GetMacroInfo, id)
-                same = success and safe(name) == a.name and safe(body) == a.body and a.body ~= nil
-            end
-            if same then counts.same = counts.same + 1
-            else
-                counts.different = counts.different + 1
-                local reason
-                if a.kind == "empty" then reason = "empty source"
-                elseif a.kind == "summonmount" or a.kind == "summonpet" or (a.kind == "item" and a.toy) then
-                    local success, pickup, _, why = pcall(collectionPickup, a)
-                    if not success or not pickup then reason = success and (why or "collection pickup API unavailable") or "collection lookup unavailable" end
-                elseif a.kind ~= "spell" and a.kind ~= "item" and a.kind ~= "macro" then reason = "unsupported action type"
-                elseif a.kind == "macro" then
-                    local index, why = resolveMacro(a)
-                    if not index then reason = why end
-                elseif type(a.id) ~= "number" then reason = "unresolved action identity"
-                end
-                if reason then counts.blocked = counts.blocked + 1
-                else
-                    counts.candidate = counts.candidate + 1
-                    if apply then
-                        local success, why, stop = restoreSlot(slot, a, {kind=kind or "empty", id=id, subtype=subtype})
-                        if success then counts.applied = counts.applied + 1; reason = "applied"
-                        else counts.rejected = counts.rejected + 1; reason = why end
-                        if stop then say("Slot " .. slot .. ": " .. why); break end
-                    end
-                end
-                say("Slot " .. slot .. ": " .. tostring(kind or "empty") .. " -> " .. tostring(a.kind) .. " (" .. (reason or (kind and "overwrite candidate; review only" or "restore candidate; review only")) .. ")")
-            end
-        end
-    end
-    if apply then
-        say("Import: " .. counts.applied .. " applied, " .. counts.rejected .. " rejected, " .. counts.blocked .. " blocked, " .. counts.unknown .. " unavailable.")
+    if not apply then
+        say("Snapshot " .. selection .. ": " .. tostring(saved.character) .. ", " .. tostring(saved.occupied) .. " occupied slots.")
         return
     end
-    if selection then
-        reviewedSnapshot = {number=selection, key=selectedKey, snapshot=saved,
-            guid=guid, spec=specID, loadout=loadout}
+    local attempted, skipped, failed = 0, 0, 0
+    ClearCursor()
+    for slot = 1, saved.slotCount do
+        if InCombatLockdown() then say("Combat started; import stopped."); break end
+        local a = saved.slots[slot]
+        if not a or a.kind == "empty" then
+            skipped = skipped + 1
+        else
+            local ok, placed, reason = pcall(restoreSlot, slot, a)
+            ClearCursor()
+            if ok and placed then attempted = attempted + 1
+            else
+                failed = failed + 1
+                say("Slot " .. slot .. " " .. tostring(a.kind) .. " ID " .. tostring(a.id) .. ": " .. tostring(ok and reason or placed))
+            end
+        end
     end
-    say("Preview: " .. counts.same .. " unchanged, " .. counts.different .. " different, " .. counts.unknown .. " unavailable. No changes applied.")
-    say("Planning: " .. counts.candidate .. " provisional candidates, " .. counts.blocked .. " blocked. No changes applied.")
+    say("Import: " .. attempted .. " placement calls completed, " .. failed .. " failed, " .. skipped .. " empty source slots skipped.")
 end
 frame:RegisterEvent("ADDON_LOADED")
 frame:SetScript("OnEvent", function(self, event, name)
@@ -445,8 +318,8 @@ frame:SetScript("OnEvent", function(self, event, name)
             end
         elseif msg == "preview" then preview()
         elseif msg:match("^preview %d+$") then preview(tonumber(msg:match("%d+$")))
-        elseif msg:match("^import %d+ confirm$") then preview(tonumber(msg:match("%d+")), true)
-        elseif msg == "import" then say("Use /rpax list, /rpax preview NUMBER, then /rpax import NUMBER confirm.")
+        elseif msg:match("^import %d+$") or msg:match("^import %d+ confirm$") then preview(tonumber(msg:match("%d+")), true)
+        elseif msg == "import" then say("Use /rpax list, then /rpax import NUMBER.")
         else say("/rpax export | /rpax scan | /rpax list | /rpax preview [number] | /rpax import") end
     end
     self:UnregisterEvent("ADDON_LOADED")
