@@ -151,7 +151,25 @@ local function preview()
     local history = RPAXDB.snapshots[guid .. ":" .. tostring(specID) .. ":" .. tostring(loadout)]
     local saved = history and history[#history]
     if not saved or not saved.slots then say("No matching snapshot."); return end
-    local counts = {same=0, different=0, unknown=0}
+    local scanOK, current = pcall(scan)
+    local protected = {}
+    local uncertain = not scanOK or not saved.diagnostics or not saved.diagnostics.effectiveBindings
+    local function protect(d)
+        if not d or not d.effectiveBindings then return end
+        for _, b in ipairs(d.effectiveBindings) do
+            local ordinary = b.ordinary and b.ordinary.value
+            local effective = b.effective and b.effective.value
+            if ordinary ~= effective then
+                local slot = ordinary and tonumber(ordinary:match("^ACTIONBUTTON(%d+)$"))
+                if slot then protected[slot] = true end
+                if not slot then uncertain = true end
+            end
+            if b.targetStatus == "UNKNOWN" or b.targetStatus == "AMBIGUOUS" then uncertain = true end
+        end
+    end
+    protect(saved.diagnostics)
+    if scanOK then protect(current) end
+    local counts = {same=0, different=0, unknown=0, blocked=0, candidate=0}
     for slot = 1, saved.slotCount do
         local a = saved.slots[slot]
         local ok, kind, id, subtype = pcall(GetActionInfo, slot)
@@ -166,12 +184,22 @@ local function preview()
             if same then counts.same = counts.same + 1
             else
                 counts.different = counts.different + 1
-                say("Slot " .. slot .. ": " .. tostring(kind or "empty") .. " -> " .. tostring(a.kind) .. " (review only)")
+                local reason
+                if protected[slot] then reason = "binding override"
+                elseif kind then reason = "occupied destination"
+                elseif a.kind == "empty" then reason = "empty source"
+                elseif uncertain then reason = "incomplete binding coverage"
+                elseif a.kind ~= "spell" and a.kind ~= "item" then reason = "unsupported action type"
+                elseif type(a.id) ~= "number" then reason = "unresolved action identity"
+                end
+                if reason then counts.blocked = counts.blocked + 1
+                else counts.candidate = counts.candidate + 1 end
+                say("Slot " .. slot .. ": " .. tostring(kind or "empty") .. " -> " .. tostring(a.kind) .. " (" .. (reason or "candidate; review only") .. ")")
             end
         end
     end
     say("Preview: " .. counts.same .. " unchanged, " .. counts.different .. " different, " .. counts.unknown .. " unavailable. No changes applied.")
-    say("External bindings are not restored. Differences are not authorization to overwrite.")
+    say("Planning: " .. counts.candidate .. " provisional candidates, " .. counts.blocked .. " blocked. No changes applied.")
 end
 frame:RegisterEvent("ADDON_LOADED")
 frame:SetScript("OnEvent", function(self, event, name)
