@@ -160,6 +160,65 @@ local function discoverActionSlots()
     for slot = 1, 180 do add(slot) end
     return slots
 end
+local function isToy(a)
+    if a.kind == "toy" then return true end
+    if a.kind ~= "item" then return false end
+    if a.toy == true then return true end
+    if PlayerHasToy and a.id then
+        local ok, owned = pcall(PlayerHasToy, a.id)
+        if ok then return safe(owned) == true end
+    end
+end
+
+local function restoreToy(slot, id)
+    if type(id) ~= "number" or id <= 0 then return false, "invalid toy ID" end
+    local before, oldID = GetActionInfo(slot)
+    local function matches(kind, item)
+        return (kind == "item" or kind == "toy") and item == id
+    end
+    if matches(before, oldID) then return true, "already present" end
+    if C_Item and C_Item.RequestLoadItemDataByID then
+        pcall(C_Item.RequestLoadItemDataByID, id)
+    end
+    local notes = {}
+    local function attempt(label, pickup)
+        if not pickup then return label .. " unavailable" end
+        if InCombatLockdown() then return "combat", true end
+        local ok, err = pcall(pickup, id)
+        if not ok then return label .. " pickup error " .. tostring(err) end
+        -- Some collection pickups do not report a cursor. Check the destination.
+        if GetCursorInfo then
+            local kind, item = GetCursorInfo()
+            if (kind == "item" or kind == "toy") and type(item) == "number" and item ~= id then
+                return label .. " wrong cursor ID " .. tostring(item)
+            end
+        end
+        ok, err = pcall(PlaceAction, slot)
+        local kind, item = GetActionInfo(slot)
+        if matches(kind, item) then return label .. " verified", false, true end
+        if kind == before and item == oldID then
+            return label .. (ok and " no change" or " placement error " .. tostring(err))
+        end
+        -- Undo an unexpected swap before considering any further writes.
+        if not InCombatLockdown() then
+            if before then pcall(PlaceAction, slot)
+            elseif PickupAction then pcall(PickupAction, slot) end
+        end
+        local restored, restoredID = GetActionInfo(slot)
+        local rollback = restored == before and restoredID == oldID
+        return label .. " unexpected " .. tostring(kind) .. "/" .. tostring(item) ..
+            (rollback and " (restored)" or " (check slot, import stopped)"), not rollback
+    end
+    local note, stop, success = attempt("ToyBox", C_ToyBox and C_ToyBox.PickupToyBoxItem)
+    notes[1] = note
+    if not success and not stop then
+        ClearCursor()
+        note, stop, success = attempt("Item", C_Item and C_Item.PickupItem or PickupItem)
+        notes[2] = note
+    end
+    return success == true, table.concat(notes, ", "), stop
+end
+
 local function export()
     if InCombatLockdown() then say("Export outside combat."); return end
     local guid = UnitGUID("player")
@@ -187,9 +246,8 @@ local function export()
             elseif kind == "summonpet" and a.id then
                 local success, _, species = pcall(petIdentity, a.id)
                 if success then a.petSpeciesID = safe(species) end
-            elseif kind == "item" and a.id and PlayerHasToy then
-                local success, owned = pcall(PlayerHasToy, a.id)
-                if success then a.toy = safe(owned) == true end
+            elseif kind == "item" or kind == "toy" then
+                a.toy = isToy(a)
             end
             if kind == "macro" and a.id then
                 local success, name, icon, body = pcall(GetMacroInfo, a.id)
@@ -282,8 +340,6 @@ local function collectionPickup(a)
         local id = petIdentity(a.id, a.petSpeciesID)
         if not id then return nil, nil, "pet not collected or unresolved" end
         return C_PetJournal.PickupPet, id
-    elseif a.kind == "toy" or (a.kind == "item" and PlayerHasToy and PlayerHasToy(a.id)) then
-        return C_ToyBox.PickupToyBoxItem, a.id
     end
 end
 local function restoreSlot(slot, a)
@@ -313,41 +369,75 @@ local function restoreSlot(slot, a)
     end
     return true
 end
-local function preview(selection, apply)
+-- Edit Mode bars 1-8 and EllesmereUI bars 9-10. Always use the base
+-- page for bar 1, even when a vehicle or another page is showing.
+local barStarts = { 1, 61, 49, 25, 37, 145, 157, 169, 13, 109 }
+local function preview(selection, apply, bar, toysOnly)
+    local first = barStarts[bar]
+    if bar and not first then say("Choose an action bar from 1 to 10."); return end
     if InCombatLockdown() then say("Import outside combat."); return end
     local key = selection and snapshotKeys()[selection]
     if not key then say("Use /rpax list to select a snapshot number."); return end
     local history = RPAXDB.snapshots[key]
     local saved = history and history[#history]
     if not saved or not saved.slots then say("No matching snapshot."); return end
+    local slotIDs = saved.slotIDs
+    if first then
+        slotIDs = {}
+        for slot = first, first + 11 do slotIDs[#slotIDs + 1] = slot end
+    elseif not slotIDs then
+        slotIDs = {}
+        for slot = 1, saved.slotCount do slotIDs[#slotIDs + 1] = slot end
+    end
+    local scope = bar and ("Bar " .. bar .. " ") or ""
+    if not apply and bar then
+        local occupied = 0
+        for _, slot in ipairs(slotIDs) do
+            local a = saved.slots[slot]
+            if a and a.kind ~= "empty" then occupied = occupied + 1 end
+        end
+        say("Snapshot " .. selection .. " (" .. tostring(saved.character) .. ") " .. scope ..
+            occupied .. "/12 occupied, slots " .. first .. "-" .. (first + 11) .. ".")
+        return
+    end
     if not apply then
         say("Snapshot " .. selection .. ": " .. tostring(saved.character) .. ", " .. tostring(saved.occupied) .. " occupied slots.")
         return
     end
     if C_AddOns and C_AddOns.LoadAddOn then pcall(C_AddOns.LoadAddOn, "Blizzard_Collections") end
+    if GetCursorInfo and GetCursorInfo() then say("Clear your cursor before importing."); return end
     local attempted, skipped, failed = 0, 0, 0
+    local log = { timestamp = time and time(), source = key, bar = bar, toysOnly = toysOnly, entries = {} }
+    local logs = RPAXDB.toyImports or {}
+    RPAXDB.toyImports = logs
+    table.insert(logs, log)
+    while #logs > 20 do table.remove(logs, 1) end
     ClearCursor()
-    local slotIDs = saved.slotIDs
-    if not slotIDs then
-        slotIDs = {}
-        for slot = 1, saved.slotCount do slotIDs[#slotIDs + 1] = slot end
-    end
     for _, slot in ipairs(slotIDs) do
         if InCombatLockdown() then say("Combat started; import stopped."); break end
         local a = saved.slots[slot]
-        if not a or a.kind == "empty" then
+        local toy = a and isToy(a)
+        if not a or a.kind == "empty" or (toysOnly and (not toy or GetActionInfo(slot))) then
             skipped = skipped + 1
         else
-            local ok, placed, reason = pcall(restoreSlot, slot, a)
+            local ok, placed, reason, stop
+            if toy then
+                ok, placed, reason, stop = pcall(restoreToy, slot, a.id)
+                table.insert(log.entries, { slot = slot, id = a.id, verified = ok and placed == true,
+                    detail = tostring(ok and reason or placed) })
+            else
+                ok, placed, reason = pcall(restoreSlot, slot, a)
+            end
             ClearCursor()
             if ok and placed then attempted = attempted + 1
             else
                 failed = failed + 1
                 say("Slot " .. slot .. " " .. tostring(a.kind) .. " ID " .. tostring(a.id) .. ": " .. tostring(ok and reason or placed))
             end
+            if stop then break end
         end
     end
-    say("Import: " .. attempted .. " placement calls completed, " .. failed .. " failed, " .. skipped .. " empty source slots skipped.")
+    say(scope .. (toysOnly and "Toys: " or "Import: ") .. attempted .. " successful, " .. failed .. " failed, " .. skipped .. " skipped.")
 end
 frame:RegisterEvent("ADDON_LOADED")
 frame:SetScript("OnEvent", function(self, event, name)
@@ -357,7 +447,21 @@ frame:SetScript("OnEvent", function(self, event, name)
     SLASH_RPAX1 = "/rpax"
     SlashCmdList.RPAX = function(msg)
         msg = msg:lower():match("^%s*(.-)%s*$")
-        if msg == "export" or msg == "scan" then export()
+        local command, selection, bar = msg:match("^(%a+)%s+(%d+)%s+bar%s+(%d+)$")
+        if command == "toys" then
+            preview(tonumber(selection), true, tonumber(bar), true)
+        elseif msg:match("^toys %d+$") then
+            preview(tonumber(msg:match("%d+$")), true, nil, true)
+        elseif msg == "toylog" then
+            local logs = RPAXDB.toyImports or {}
+            local log = logs[#logs]
+            if not log or #log.entries == 0 then say("No toy attempts in last import."); return end
+            for _, entry in ipairs(log.entries) do
+                say("Slot " .. entry.slot .. " toy " .. tostring(entry.id) .. " " .. entry.detail)
+            end
+        elseif command == "import" or command == "preview" then
+            preview(tonumber(selection), command == "import", tonumber(bar))
+        elseif msg == "export" or msg == "scan" then export()
         elseif msg == "list" then
             for i, key in ipairs(snapshotKeys()) do
                 local history = RPAXDB.snapshots[key]
@@ -367,8 +471,8 @@ frame:SetScript("OnEvent", function(self, event, name)
         elseif msg == "preview" then preview()
         elseif msg:match("^preview %d+$") then preview(tonumber(msg:match("%d+$")))
         elseif msg:match("^import %d+$") or msg:match("^import %d+ confirm$") then preview(tonumber(msg:match("%d+")), true)
-        elseif msg == "import" then say("Use /rpax list, then /rpax import NUMBER.")
-        else say("/rpax export | /rpax scan | /rpax list | /rpax preview [number] | /rpax import") end
+        elseif msg == "import" then say("Use /rpax list, then /rpax import NUMBER [bar 1-10].")
+        else say("/rpax export | /rpax scan | /rpax list | /rpax preview NUMBER [bar 1-10] | /rpax import NUMBER [bar 1-10] | /rpax toys NUMBER [bar 1-10] | /rpax toylog") end
     end
     self:UnregisterEvent("ADDON_LOADED")
 end)
