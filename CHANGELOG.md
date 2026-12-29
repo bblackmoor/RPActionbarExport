@@ -1,3 +1,8 @@
+## 0.1.36 — 2026-12-29
+
+- Add `RPActionbarExport/Media/icon.tga`.
+- Add `media/icon-1200.png`.
+
 ## 0.1.17 — 2026-12-23
 
 - Update `RPActionbarExport/RPActionbarExport.lua`.

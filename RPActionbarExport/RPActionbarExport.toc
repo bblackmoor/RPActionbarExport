@@ -1,6 +1,7 @@
 ## Interface: 120100, 120105, 120107
 ## Title: RP Actionbar Export
 ## Notes: Capture action bar assignments.
-## Version: 0.1.17
+## Version: 0.1.36
+## IconTexture: Interface\AddOns\RPActionbarExport\Media\icon
 ## SavedVariables: RPAXDB
 RPActionbarExport.lua
